@@ -121,7 +121,7 @@ def _glrt_statistic(cov1, cov2, n1, n2, xp):
     det1 = xp.linalg.det(cov1)                     # (...,) over leading dims
     det2 = xp.linalg.det(cov2)
     detP = xp.linalg.det(pooled)
-    return (det1 * det2) / (detP ** 2)
+    return ((det1**n1) * (det2**n2)) / (detP ** (n1 + n2)) 
 
 
 def getTestStatistics(img1, img2, kernel_size=(3, 3)):

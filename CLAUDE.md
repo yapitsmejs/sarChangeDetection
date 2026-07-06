@@ -31,14 +31,14 @@ The core design is **one code path parameterized by the array module**. `_local_
 
 ### Numerics that are easy to break
 
-- **Inputs are promoted to float64 / complex128** in `_promote` before covariance determinants. Do not skip this: the GLRT computes `det(C) ~ amp**(2C)` then squares it, which overflows float32 for multi-channel SAR and yields `inf/inf = NaN` across the whole map. Single-channel happens to work on float32 (det == amp**2), which masked this bug historically.
+- **Inputs are promoted to float64 / complex128** in `_promote` before covariance determinants. Do not skip this: the full GLRT raises `det(C) ~ amp**(2C)` to the look counts (`det^n ~ amp**(2C*n)`), which overflows float32 for multi-channel SAR and yields `inf/inf = NaN` across the whole map. The statistic is evaluated in log-space via `slogdet` (the exponents are applied to the *logs*), so no determinant is ever materialized — but float64 is still required for the LU factorization's pivot-log accuracy and to coerce integer backscatter rasters. Single-channel happens to work on float32 (det == amp**2), which masked this bug historically.
 - **Hermitian covariance**: the outer product is `x x^H` using `xp.conj`. `conj` is a no-op for real arrays, so real-amplitude images work unchanged — do not add a real/complex branch.
 - **Valid-region-only with NaN border**: convolution uses `mode='valid'` (no zero-padded partial windows → no biased/singular border covariances), and the `(Hv, Wv)` result is embedded into a full `(H, W)` array of NaN offset by `((kh-1)//2, (kw-1)//2)`. Preserve this when changing kernel handling.
 - Q is in [0, 1] nominally (1 = no change, →0 = strong change) but is **not clamped** — matching the reference; don't add clamping.
 
 ### Extensibility hook
 
-`_glrt_statistic(cov1, cov2, n1, n2, xp)` is shape-agnostic over leading dims and takes per-image look counts (`n1`, `n2`), reducing to the reference's `(C1+C2)/2` when `n1 == n2`. `getSingleTestStatistic` already exercises the unequal-looks path; the remaining planned extension is per-window variable looks in `getTestStatistics`, which should reuse `_glrt_statistic` as-is.
+`_glrt_statistic(cov1, cov2, n1, n2, xp)` is shape-agnostic over leading dims and takes per-image look counts (`n1`, `n2`), which appear both as the pooled-covariance weights and as the determinant exponents (the full Conradsen complex-Wishart GLRT `Q = |C1|^n1*|C2|^n2/|Cpooled|^(n1+n2)`, not the reduced `1/n`-root ratio). It reduces to the reference's `(C1+C2)/2` pooled estimate when `n1 == n2`. `getSingleTestStatistic` already exercises the unequal-looks path; the remaining planned extension is per-window variable looks in `getTestStatistics`, which should reuse `_glrt_statistic` as-is.
 
 ## Conventions
 

@@ -75,7 +75,7 @@ stat = getTestStatistics(img1, img2, kernel_size=(3, 3))
 - **Channel-last** `(H, W, C)`; both images must share the same shape.
 - **Odd positive kernel** `(kh, kw)` (enforced); looks `n = kh*kw`, needs `kh*kw >= C` for a non-singular covariance.
 - **GPU auto-acceleration**: when a CUDA device is present, NumPy inputs are moved to the GPU and returned as a NumPy array (numpy in → numpy out); CuPy inputs stay on the GPU. CPU-only hosts use the NumPy/SciPy path. Enable the GPU via the CuPy section above.
-- **Numerics**: the statistic is evaluated in log-space via `slogdet` (`Q = exp(log|det C1| + log|det C2| - 2*log|det Cpooled|)`), so the per-pixel determinants are never materialized and cannot overflow even for large-amplitude, high-channel-count data. The raw-ratio form `det1*det2/detP**2` has `O(amp**(4C))` intermediates (`det ~ amp**(2C)`, `detP**2 ~ amp**(4C)`) that overflow float64 (~1.8e308) once `4C*log10(amp) ~ 308` (e.g. C ≥ 10 at linear-scale backscatter ~1e8), yielding `inf/inf = NaN` across the map; log-space avoids this. Inputs are still promoted to float64 / complex128 for LU pivot-log accuracy and to coerce integer backscatter rasters; the output map is float64 regardless.
+- **Numerics**: the statistic is the full Conradsen (2003) complex-Wishart likelihood ratio `Q = |C1|^n1·|C2|^n2 / |Cpooled|^(n1+n2)` (determinants raised to the per-population look counts), evaluated in log-space via `slogdet` (`Q = exp(n1·log|det C1| + n2·log|det C2| - (n1+n2)·log|det Cpooled|)`) so the per-pixel determinants are never materialized and cannot overflow even for large-amplitude, high-channel / high-look-count data. The materialized full-ratio form `|C1|^n1·|C2|^n2/|Cpooled|^(n1+n2)` has `O(amp**(2C·(n1+n2)))` intermediates (`det ~ amp**(2C)`, so `det^n ~ amp**(2C·n)` and `detP^(n1+n2) ~ amp**(2C·(n1+n2))`) that overflow float64 (~1.8e308) once `2C·(n1+n2)·log10(amp) ~ 308` (e.g. C ≥ 4 at n1+n2 ~ 18 and linear-scale backscatter ~1e8), yielding `inf/inf = NaN` across the map; log-space with the exponents applied to the logs avoids this. Inputs are still promoted to float64 / complex128 for LU pivot-log accuracy and to coerce integer backscatter rasters; the output map is float64 regardless.
 
 ### Novák GLRT on two sample populations — `getSingleTestStatistic`
 
@@ -92,7 +92,7 @@ q = getSingleTestStatistic(x1, x2)
 ```
 
 - **Not the per-pixel map**: this is the population form of the statistic (no windowing, no NaN border). It is NumPy-only — no CuPy/GPU dispatch.
-- **Unequal looks supported**: `n1 != n2` is fine; the pooled covariance is the looks-weighted average `(n1*C1 + n2*C2)/(n1+n2)`.
+- **Unequal looks supported**: `n1 != n2` is fine; the pooled covariance is the looks-weighted average `(n1*C1 + n2*C2)/(n1+n2)`, and the determinant exponents are `n1`, `n2`, `n1+n2` respectively (the full Conradsen GLRT, not the `1/n`-root ratio).
 - **Same numerics** as `getTestStatistics` (float64/complex128 promotion before determinants; only the final scalar is cast to float32) and the same Hermitian covariance (`conj` is a no-op for real inputs). Needs `n >= C` per population for a non-singular covariance.
 
 ## Verification

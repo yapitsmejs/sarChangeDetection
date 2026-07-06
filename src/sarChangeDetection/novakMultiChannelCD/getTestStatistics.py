@@ -5,12 +5,15 @@ local (windowed) polarimetric covariance matrices of a co-registered image pair,
 under the complex Wishart / Gaussian model of Conradsen et al. (2003) and the
 Novák multi-channel change-detection formulation.
 
-Statistic form — raw Conradsen-style ratio
-    Q = det(C1) * det(C2) / det(Cpooled)**2,   Cpooled = (n1*C1 + n2*C2)/(n1+n2)
-Q is in [0, 1]: Q = 1 => no change, Q -> 0 => strong change. Smaller values
-indicate stronger evidence of change (NOT larger). For a same-shape pair with one
-shared kernel, n1 = n2 = kh*kw so Cpooled = (C1+C2)/2 exactly, matching the
-reference implementation.
+Statistic form — full Conradsen (2003) complex-Wishart likelihood ratio
+    Q = |C1|^n1 * |C2|^n2 / |Cpooled|^(n1+n2),   Cpooled = (n1*C1 + n2*C2)/(n1+n2)
+This is the actual GLRT (determinants raised to the per-population look counts),
+NOT the reduced 1/n-root ratio det(C1)*det(C2)/det(Cpooled)**2 (which is
+Q^(1/n) in the equal-looks case and discards the true magnitude). Q is in
+[0, 1]: Q = 1 => no change, Q -> 0 => strong change. Smaller values indicate
+stronger evidence of change (NOT larger). For a same-shape pair with one shared
+kernel, n1 = n2 = kh*kw so Cpooled = (C1+C2)/2 exactly, matching the reference's
+pooled estimate (the full exponents are retained).
 
 Covariance is Hermitian — the per-pixel outer product is x x^H
 (x[..., :, None] * conj(x)[..., None, :]). conj is a no-op for real arrays, so
@@ -105,40 +108,60 @@ def _local_sample_covariances(img1, img2, kernel_size, xp, convolve2d):
 
 
 def _glrt_statistic(cov1, cov2, n1, n2, xp):
-    """GLRT statistic for equality of two C×C covariance matrices given the
-    per-image number of looks (n1, n2). Pooled covariance under H0 is the
-    looks-weighted average:
+    """Full Conradsen (2003) complex-Wishart GLRT statistic for equality of two
+    C×C covariance matrices given the per-image number of looks (n1, n2).
 
-        Q = det(C1) * det(C2) / det(Cpooled)**2,
+        Q = |C1|^n1 * |C2|^n2 / |Cpooled|^(n1+n2),
         Cpooled = (n1*C1 + n2*C2) / (n1 + n2)
 
-    This reduces to the reference's (C1+C2)/2 when n1 == n2. Elementwise over
-    leading dims, det taken on the last two axes. Hermitian => det is real up
-    to rounding; the caller takes xp.real(...).
+    This is the actual generalized likelihood ratio (the determinants are raised
+    to the per-population look counts), not the reduced 1/n-root ratio
+    ``det(C1)*det(C2)/det(Cpooled)**2``. The two are related by
+    ``Q_reduced = Q^(1/n)`` for the equal-looks case ``n1 == n2 == n``: the
+    reduced form is the n-th root of the full statistic (constant included —
+    see below), so it is decision-equivalent for thresholding but discards the
+    true magnitude. The full form is what the complex-Wishart likelihood ratio
+    actually is.
+
+    No leading constant: Conradsen's constant ``n^((n1+n2)*p) / (n1^(n1*p) *
+    n2^(n2*p))`` (``p = C``) belongs to the unnormalized scatter-matrix form
+    ``S_i = n_i * C_i``. This code uses the *normalized* sample covariance
+    ``C_i = (1/n_i) * S_i`` (see ``_local_sample_covariances`` and
+    ``getSingleTestStatistic``), so the constant cancels to exactly 1 — the
+    exponents on the determinants are the only look-count dependence.
+
+    For ``n1 == n2`` the pooled covariance reduces to the reference's
+    ``(C1+C2)/2``. Elementwise over leading dims, det taken on the last two
+    axes. Hermitian => det is real up to rounding; the caller takes xp.real(...).
 
     Computed in log-space via ``slogdet`` so the per-pixel determinants are
     never materialized:
 
-        log Q = log|det C1| + log|det C2| - 2 * log|det Cpooled|,   Q = exp(log Q)
+        log Q = n1*log|det C1| + n2*log|det C2| - (n1+n2)*log|det Cpooled|,
+        Q = exp(log Q)
 
-    The raw-ratio form det1*det2/detP**2 has O(1) value (Q in [0,1]) but O(amp**(4C))
-    intermediates: det ~ amp**(2C), so detP**2 ~ amp**(4C), which overflows float64
-    (~1.8e308) once 4C*log10(amp) ~ 308 (e.g. C >= 10 at amp ~ 1e8; fewer channels
-    at larger amplitude) and then inf/inf = NaN across the map. The earlier
-    **(1/n) form avoided this only by reducing the exponent before squaring, which
-    also discards the true magnitude. slogdet returns log|det| directly (the LU
-    factorization works in log space), so no intermediate is raised to a power;
-    and since Q in [0,1] => log Q <= 0, exp can only underflow toward 0 (the correct
+    The full-ratio form ``|C1|^n1*|C2|^n2/|Cpooled|^(n1+n2)`` has O(1) value
+    (Q in [0,1]) but O(amp**(2C*(n1+n2))) intermediates if the powers were
+    materialized: ``det ~ amp**(2C)``, so ``det^n ~ amp**(2C*n)`` and the
+    pooled term ``detP^(n1+n2) ~ amp**(2C*(n1+n2))``, which overflows float64
+    (~1.8e308) once ``2C*(n1+n2)*log10(amp) ~ 308`` (e.g. C >= 4 at
+    n1+n2 ~ 18 and amp ~ 1e8; fewer channels / looks at larger amplitude) and
+    then inf/inf = NaN across the map. The earlier **(1/n) form avoided this
+    only by reducing the exponent before squashing magnitude, which also
+    discarded the true magnitude. slogdet returns log|det| directly (the LU
+    factorization works in log space), so the look-count exponents are applied
+    to the *logs* — no intermediate is ever raised to a power; and since
+    Q in [0,1] => log Q <= 0, exp can only underflow toward 0 (the correct
     strong-change limit) and never overflows. For Hermitian PSD covariances the
-    determinant sign is +1, so dropping the sign and using log|det| is exact; the
-    sign is 0 (logdet = -inf) for singular covariances (n < C), reproducing the
-    documented det = 0 => NaN/inf degeneration.
+    determinant sign is +1, so dropping the sign and using log|det| is exact;
+    the sign is 0 (logdet = -inf) for singular covariances (n < C), reproducing
+    the documented det = 0 => NaN/inf degeneration.
     """
     pooled = (n1 * cov1 + n2 * cov2) / (n1 + n2)  # == (cov1+cov2)/2 when n1==n2
     _, ld1 = xp.linalg.slogdet(cov1)               # (...,) log|det| over leading dims
     _, ld2 = xp.linalg.slogdet(cov2)
     _, ldP = xp.linalg.slogdet(pooled)
-    return xp.exp(ld1 + ld2 - 2.0 * ldP)           # == det1*det2/detP**2, overflow-safe
+    return xp.exp(n1 * ld1 + n2 * ld2 - (n1 + n2) * ldP)  # full GLRT, overflow-safe
 
 
 def getTestStatistics(img1, img2, kernel_size=(3, 3)):
@@ -172,35 +195,41 @@ def getTestStatistics(img1, img2, kernel_size=(3, 3)):
     Returns
     -------
     stats : ndarray, shape (H, W), float
-        Per-pixel GLRT test statistic (raw Conradsen-style ratio Q). A NumPy
-        array on the NumPy path and for NumPy inputs on a GPU host (after a
-        round-trip through CuPy); a CuPy array when CuPy inputs are given on a
-        GPU host. Smaller values indicate stronger evidence of change (Q = 1 =>
-        no change; Q -> 0 => strong change). Border pixels whose window does not
-        fully overlap the image are NaN (valid-region-only output).
+        Per-pixel GLRT test statistic (full Conradsen complex-Wishart
+        likelihood ratio Q = |C1|^n1*|C2|^n2/|Cpooled|^(n1+n2), with
+        n1 = n2 = kh*kw here). A NumPy array on the NumPy path and for NumPy
+        inputs on a GPU host (after a round-trip through CuPy); a CuPy array
+        when CuPy inputs are given on a GPU host. Smaller values indicate
+        stronger evidence of change (Q = 1 => no change; Q -> 0 => strong
+        change). Border pixels whose window does not fully overlap the image
+        are NaN (valid-region-only output).
 
     Notes
     -----
     Inputs are promoted to float64 (real) / complex128 (complex) before the
     covariance determinants are computed, regardless of the input dtype. The
     statistic is evaluated in log-space via ``slogdet``
-    (``Q = exp(log|det C1| + log|det C2| - 2*log|det Cpooled|)``), so the
-    per-pixel determinants are never materialized and cannot overflow even for
-    large-amplitude, high-channel-count data: the raw-ratio form
-    ``det1*det2/detP**2`` has O(amp**(4C)) intermediates (det ~ amp**(2C),
-    detP**2 ~ amp**(4C)) which overflow float64 (~1.8e308) once
-    4C*log10(amp) ~ 308 — e.g. C >= 10 at linear-scale backscatter ~1e8 —
-    yielding inf/inf = NaN across the map. The earlier ``**(1/n)`` form avoided
-    this only by reducing the exponent before squashing magnitude. float64 is
-    still kept for the LU factorization's pivot-log accuracy and to coerce
-    integer backscatter rasters to a meaningful covariance. The output map is
-    float64 either way; only the working precision changes.
-    Needs ``kh*kw >= C`` for a non-singular covariance; otherwise det = 0 and
-    stats degenerate to NaN/inf at those pixels (documented, not hard-failed).
-    The Hermitian covariance path is identical to the real-amplitude path (conj
-    is a no-op for real arrays), so no real/complex branching is needed. Q is
-    nominally in [0, 1] but may slightly exceed 1 due to floating error; it is
-    not clamped, matching the reference. Border pixels are NaN by construction.
+    (``Q = exp(n1*log|det C1| + n2*log|det C2| - (n1+n2)*log|det Cpooled|)``),
+    so the per-pixel determinants are never materialized and cannot overflow
+    even for large-amplitude, high-channel-count data: the full-ratio form
+    ``|C1|^n1*|C2|^n2/|Cpooled|^(n1+n2)`` has O(amp**(2C*(n1+n2)))
+    intermediates (det ~ amp**(2C), so det^n ~ amp**(2C*n) and
+    detP^(n1+n2) ~ amp**(2C*(n1+n2))) which overflow float64 (~1.8e308) once
+    ``2C*(n1+n2)*log10(amp) ~ 308`` — e.g. C >= 4 at n1+n2 ~ 18 and
+    linear-scale backscatter ~1e8 — yielding inf/inf = NaN across the map;
+    log-space (with the look-count exponents applied to the logs) avoids this.
+    The earlier ``**(1/n)`` form avoided this only by reducing the exponent
+    before squashing magnitude (it computed the reduced root, not the full
+    statistic). float64 is still kept for the LU factorization's pivot-log
+    accuracy and to coerce integer backscatter rasters to a meaningful
+    covariance. The output map is float64 either way; only the working
+    precision changes. Needs ``kh*kw >= C`` for a non-singular covariance;
+    otherwise det = 0 and stats degenerate to NaN/inf at those pixels
+    (documented, not hard-failed). The Hermitian covariance path is identical
+    to the real-amplitude path (conj is a no-op for real arrays), so no
+    real/complex branching is needed. Q is nominally in [0, 1] but may slightly
+    exceed 1 due to floating error; it is not clamped, matching the reference.
+    Border pixels are NaN by construction.
     """
     if img1.shape != img2.shape:
         raise ValueError("img1 and img2 must have the same shape")
@@ -246,12 +275,16 @@ def getSingleTestStatistic(x1, x2):
     Computes the same Conradsen/Novák generalized likelihood ratio statistic as
     ``getTestStatistics``, but once over two explicit sample populations
     (rather than per-window over an image): given the two (n, C) sample
-    matrices it forms each population's C×C sample covariance and evaluates
+    matrices it forms each population's C×C sample covariance and evaluates the
+    full complex-Wishart likelihood ratio
 
-        Q = det(C1) * det(C2) / det(Cpooled)**2,
+        Q = |C1|^n1 * |C2|^n2 / |Cpooled|^(n1+n2),
         Cpooled = (n1*C1 + n2*C2) / (n1 + n2)
 
-    NumPy-only path (no CuPy/GPU dispatch).
+    (determinants raised to the per-population look counts; the reduced
+    1/n-root ratio ``det(C1)*det(C2)/det(Cpooled)**2`` is ``Q^(1/n)`` in the
+    equal-looks case and is NOT computed here). NumPy-only path (no CuPy/GPU
+    dispatch).
 
     Parameters
     ----------
@@ -265,11 +298,15 @@ def getSingleTestStatistic(x1, x2):
     Returns
     -------
     stat : numpy.float32
-        The GLRT test statistic Q (raw Conradsen-style ratio) as a single
-        float32 scalar. Smaller values indicate stronger evidence of change
-        (Q = 1 => no change; Q -> 0 => strong change). Q is nominally in
-        [0, 1] but may slightly exceed 1 due to floating error; it is not
-        clamped, matching the reference.
+        The GLRT test statistic Q (full Conradsen complex-Wishart likelihood
+        ratio) as a single float32 scalar. Smaller values indicate stronger
+        evidence of change (Q = 1 => no change; Q -> 0 => strong change). Q
+        is nominally in [0, 1] but may slightly exceed 1 due to floating error;
+        it is not clamped, matching the reference. Because the full statistic
+        raises determinants to the look counts, very strong change can drive Q
+        below the float32 minimum (~1.4e-45) and underflow to 0.0 — the
+        correct strong-change limit; only the final scalar is cast to float32
+        (the computation itself stays float64).
 
     Notes
     -----
@@ -277,14 +314,16 @@ def getSingleTestStatistic(x1, x2):
     covariance determinants are computed, regardless of the input dtype, for
     the same reason as ``getTestStatistics``: the statistic is evaluated in
     log-space via ``slogdet`` so the determinant is never materialized and
-    cannot overflow (the raw-ratio form has O(amp**(4C)) intermediates that
-    overflow float64 for large-amplitude, high-channel-count data). float64 is
-    still kept for the LU factorization's pivot-log accuracy and integer
-    coercion. Only the final scalar is cast to float32. The Hermitian sample
-    covariance is (1/n) * X^H X; ``conj`` is a no-op for real arrays, so
-    real-amplitude samples work unchanged. Needs ``n >= C`` per population for
-    a non-singular covariance; otherwise det = 0 and the statistic degenerates
-    to NaN/inf (documented, not hard-failed).
+    cannot overflow (the full-ratio form has O(amp**(2C*(n1+n2)))
+    intermediates that overflow float64 for large-amplitude, high-channel /
+    high-look-count data; log-space with the exponents applied to the logs
+    avoids this). float64 is still kept for the LU factorization's pivot-log
+    accuracy and integer coercion. Only the final scalar is cast to float32
+    (which may underflow to 0.0 for very strong change — the correct limit).
+    The Hermitian sample covariance is (1/n) * X^H X; ``conj`` is a no-op for
+    real arrays, so real-amplitude samples work unchanged. Needs ``n >= C``
+    per population for a non-singular covariance; otherwise det = 0 and the
+    statistic degenerates to NaN/inf (documented, not hard-failed).
     """
     if x1.ndim != 2 or x2.ndim != 2:
         raise ValueError("expected (n, C) 2-D arrays")

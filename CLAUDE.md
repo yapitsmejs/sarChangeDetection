@@ -22,6 +22,14 @@ There is no test framework, linter, or formatter configured. The only built-in v
 
 ### Dual CPU/GPU backend via array-library dispatch
 
+**This module is the canonical reference for the CuPy convention shared across the
+sister SAR repos** (sarFBR, imageProcToolkit, graphCd, sar-ifp array-module tier).
+The convention: guarded `try: import cupy` + `_HAVE_CUPY_GPU = cp.cuda.runtime.getDeviceCount() > 0`;
+`xp`-parameterized compute helpers (take `xp` = numpy|cupy, plus any backend-differing op as a
+callable arg, e.g. `convolve2d`); public API auto-dispatches on `if _HAVE_CUPY_GPU:` with
+numpy-in → numpy-out (`cp.asnumpy`) and cupy-in → cupy-out; per-module `_<func>_cupy_selfcheck()`
+gated on `_HAVE_CUPY_GPU`. See the plan at `~/.claude/plans/lovely-finding-gadget.md`.
+
 The core design is **one code path parameterized by the array module**. `_local_sample_covariances` and `_glrt_statistic` take `xp` (numpy or cupy) and a `convolve2d` callable, so the same code runs on both backends. CuPy is **deliberately not a declared dependency** (the correct wheel depends on host GPU/CUDA and can't be picked statically). Instead:
 
 - `cupy` is imported eagerly at module load under `try/except`; `_HAVE_CUPY_GPU = cp.cuda.runtime.getDeviceCount() > 0` decides at import time (CPU-only hosts fall back to NumPy, never hard-fail).

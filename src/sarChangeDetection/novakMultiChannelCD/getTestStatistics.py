@@ -380,7 +380,7 @@ def _getSingleTestStatistic_selfcheck():
     return ok
 
 
-def _getTestStatistics_selfcheck():
+def _getTestStatistics_cupy_selfcheck():
     """Equivalence check: cupy getTestStatistics vs the NumPy reference.
 
     cupyx convolve2d / cuSOLVER det and scipy/NumPy use different backends, so
@@ -426,5 +426,5 @@ def _getTestStatistics_selfcheck():
 
 
 if __name__ == "__main__":
-    _getTestStatistics_selfcheck()
+    _getTestStatistics_cupy_selfcheck()
     _getSingleTestStatistic_selfcheck()

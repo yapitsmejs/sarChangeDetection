@@ -116,12 +116,30 @@ def _glrt_statistic(cov1, cov2, n1, n2, xp):
     This reduces to the reference's (C1+C2)/2 when n1 == n2. Elementwise over
     leading dims, det taken on the last two axes. Hermitian => det is real up
     to rounding; the caller takes xp.real(...).
+
+    Computed in log-space via ``slogdet`` so the per-pixel determinants are
+    never materialized:
+
+        log Q = log|det C1| + log|det C2| - 2 * log|det Cpooled|,   Q = exp(log Q)
+
+    The raw-ratio form det1*det2/detP**2 has O(1) value (Q in [0,1]) but O(amp**(4C))
+    intermediates: det ~ amp**(2C), so detP**2 ~ amp**(4C), which overflows float64
+    (~1.8e308) once 4C*log10(amp) ~ 308 (e.g. C >= 10 at amp ~ 1e8; fewer channels
+    at larger amplitude) and then inf/inf = NaN across the map. The earlier
+    **(1/n) form avoided this only by reducing the exponent before squaring, which
+    also discards the true magnitude. slogdet returns log|det| directly (the LU
+    factorization works in log space), so no intermediate is raised to a power;
+    and since Q in [0,1] => log Q <= 0, exp can only underflow toward 0 (the correct
+    strong-change limit) and never overflows. For Hermitian PSD covariances the
+    determinant sign is +1, so dropping the sign and using log|det| is exact; the
+    sign is 0 (logdet = -inf) for singular covariances (n < C), reproducing the
+    documented det = 0 => NaN/inf degeneration.
     """
     pooled = (n1 * cov1 + n2 * cov2) / (n1 + n2)  # == (cov1+cov2)/2 when n1==n2
-    det1 = xp.linalg.det(cov1)                     # (...,) over leading dims
-    det2 = xp.linalg.det(cov2)
-    detP = xp.linalg.det(pooled)
-    return (det1 * det2) / (detP ** 2)
+    _, ld1 = xp.linalg.slogdet(cov1)               # (...,) log|det| over leading dims
+    _, ld2 = xp.linalg.slogdet(cov2)
+    _, ldP = xp.linalg.slogdet(pooled)
+    return xp.exp(ld1 + ld2 - 2.0 * ldP)           # == det1*det2/detP**2, overflow-safe
 
 
 def getTestStatistics(img1, img2, kernel_size=(3, 3)):

@@ -1,3 +1,3 @@
 """sarChangeDetection: change detectors for SAR imagery."""
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"

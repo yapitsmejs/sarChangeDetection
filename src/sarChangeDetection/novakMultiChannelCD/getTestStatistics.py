@@ -58,16 +58,15 @@ def _promote(arr, xp):
     """Promote to float64 (real) / complex128 (complex) for numerically stable
     covariance determinants.
 
-    The GLRT statistic involves det(C) ~ (amplitude**2)**C and det(Cpooled)**2,
-    which overflows float32 for multi-channel data of even modest amplitude
-    (e.g. linear-scale SAR backscatter ~1e8 => det ~ amp**(2*C) far exceeds the
-    ~3.4e38 float32 max), yielding inf/inf = NaN across the whole map. float64
-    (~1.8e308 max) holds these determinants for any realistic SAR amplitude.
-    Single-channel det == amplitude**2 does not overflow float32, which is why
-    single-channel worked while multi-channel returned all-NaN. Promoting also
-    coerces integer inputs (uint16/int16 backscatter rasters) to a meaningful
-    floating covariance. The output map is float64 regardless (see xp.real
-    embedding), so this changes only the working precision, not the return dtype.
+    The GLRT statistic is evaluated in log-space via ``slogdet`` (see
+    ``_glrt_statistic``), so the per-pixel determinant is never materialized and
+    cannot overflow regardless of amplitude or channel count. float64 is still
+    required for the LU factorization that ``slogdet`` uses: float32 LU of a
+    large-amplitude multi-channel covariance loses precision in the pivot logs,
+    and float32 also coerces away the integer backscatter rasters (uint16/int16)
+    into a meaningless covariance. The output map is float64 regardless (see
+    xp.real embedding), so this changes only the working precision, not the
+    return dtype.
     """
     if xp.iscomplexobj(arr):
         return xp.asarray(arr, dtype=xp.complex128)
@@ -184,14 +183,18 @@ def getTestStatistics(img1, img2, kernel_size=(3, 3)):
     -----
     Inputs are promoted to float64 (real) / complex128 (complex) before the
     covariance determinants are computed, regardless of the input dtype. The
-    statistic involves det(C) ~ (amplitude**2)**C and det(Cpooled)**2, which
-    overflows float32 for multi-channel data of even modest amplitude (linear-
-    scale SAR backscatter ~1e8 => far past the ~3.4e38 float32 max), yielding
-    inf/inf = NaN across the whole map. float64 holds these determinants for
-    any realistic SAR amplitude. This is also why single-channel (det ==
-    amplitude**2, no overflow) worked while multi-channel returned all-NaN on
-    float32 input. The output map is float64 either way; only the working
-    precision changes.
+    statistic is evaluated in log-space via ``slogdet``
+    (``Q = exp(log|det C1| + log|det C2| - 2*log|det Cpooled|)``), so the
+    per-pixel determinants are never materialized and cannot overflow even for
+    large-amplitude, high-channel-count data: the raw-ratio form
+    ``det1*det2/detP**2`` has O(amp**(4C)) intermediates (det ~ amp**(2C),
+    detP**2 ~ amp**(4C)) which overflow float64 (~1.8e308) once
+    4C*log10(amp) ~ 308 — e.g. C >= 10 at linear-scale backscatter ~1e8 —
+    yielding inf/inf = NaN across the map. The earlier ``**(1/n)`` form avoided
+    this only by reducing the exponent before squashing magnitude. float64 is
+    still kept for the LU factorization's pivot-log accuracy and to coerce
+    integer backscatter rasters to a meaningful covariance. The output map is
+    float64 either way; only the working precision changes.
     Needs ``kh*kw >= C`` for a non-singular covariance; otherwise det = 0 and
     stats degenerate to NaN/inf at those pixels (documented, not hard-failed).
     The Hermitian covariance path is identical to the real-amplitude path (conj
@@ -272,13 +275,16 @@ def getSingleTestStatistic(x1, x2):
     -----
     Inputs are promoted to float64 (real) / complex128 (complex) before the
     covariance determinants are computed, regardless of the input dtype, for
-    the same overflow reason as ``getTestStatistics`` (det(C) ~ amp**(2C) then
-    squared overflows float32 for multi-channel data). Only the final scalar
-    is cast to float32. The Hermitian sample covariance is (1/n) * X^H X;
-    ``conj`` is a no-op for real arrays, so real-amplitude samples work
-    unchanged. Needs ``n >= C`` per population for a non-singular covariance;
-    otherwise det = 0 and the statistic degenerates to NaN/inf (documented,
-    not hard-failed).
+    the same reason as ``getTestStatistics``: the statistic is evaluated in
+    log-space via ``slogdet`` so the determinant is never materialized and
+    cannot overflow (the raw-ratio form has O(amp**(4C)) intermediates that
+    overflow float64 for large-amplitude, high-channel-count data). float64 is
+    still kept for the LU factorization's pivot-log accuracy and integer
+    coercion. Only the final scalar is cast to float32. The Hermitian sample
+    covariance is (1/n) * X^H X; ``conj`` is a no-op for real arrays, so
+    real-amplitude samples work unchanged. Needs ``n >= C`` per population for
+    a non-singular covariance; otherwise det = 0 and the statistic degenerates
+    to NaN/inf (documented, not hard-failed).
     """
     if x1.ndim != 2 or x2.ndim != 2:
         raise ValueError("expected (n, C) 2-D arrays")

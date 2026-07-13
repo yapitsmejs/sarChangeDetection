@@ -1,20 +1,28 @@
-# Python
+# Python bytecode
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
-*.egg
-*.egg-info/
+
+# Build / packaging artifacts
 build/
 dist/
+*.egg-info/
+.eggs/
+*.egg
 wheels/
-develop-eggs/
-sdist/
-*.manifest
-*.spec
-pip-wheel-metadata/
-.installed.cfg
-MANIFEST
+
+# Test / lint caches
+.tox/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.cover
+.hypothesis/
 
 # Virtual environments
 .venv/
@@ -22,36 +30,22 @@ venv/
 env/
 ENV/
 
-# Test / lint caches
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-.coverage
-.coverage.*
-htmlcov/
-.tox/
-.cache
-coverage.xml
-*.cover
-.hypothesis/
-
 # Type checkers
 .pyre/
 .pytype/
+
+# Jupyter
+.ipynb_checkpoints/
 
 # IDE / editor
 .idea/
 .vscode/
 *.swp
 *~
+
+# OS
 .DS_Store
 Thumbs.db
 
-# Jupyter
-.ipynb_checkpoints/
-
-# Claude
-plans/
-
-# Temp files
-temp/
+# Local env
+.env

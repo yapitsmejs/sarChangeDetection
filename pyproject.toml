@@ -43,7 +43,7 @@ dev = [
     "pytest-cov>=5",
     "mypy>=1.11",
     "ruff>=0.6",
-    "matplotlib>=3.10.9",
+    "matplotlib>=3.11.1",
 ]
 
 [tool.hatch.build.targets.wheel]
